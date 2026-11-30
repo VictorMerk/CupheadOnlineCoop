@@ -5,34 +5,84 @@ using HarmonyLib;
 
 namespace CupheadLanCoop
 {
-    // Cosmetic code (film grain, ...) that consumes UnityEngine.Random at times that differ between
+    // Cosmetic and audio-clock-driven code (film grain, audio variations, idle sound delays,
+    // background scrolling sprites) that consumes UnityEngine.Random at times that can differ between
     // PCs runs on a separate Random stream, so the gameplay sequence stays identical.
     internal static class RngIsolation
     {
-        // Found with Diagnostica.TracciaRandom; each entry: type name (methods of nested iterators included).
-        static readonly string[] CosmeticTypes = { "ChromaticAberrationFilmGrain", "AudioManagerComponent", "AudioManager" };
+        // Whole cosmetic types (all nested types recursively included).
+        static readonly string[] CosmeticTypes = {
+            "ChromaticAberrationFilmGrain",
+            "AudioManagerComponent",
+            "AudioManager",
+            "ScrollingSpriteSpawner",
+            "FlyingBlimpLevelScrollingSpriteSpawnerBase",
+            "BaronessLevelForegroundChange",
+            "RobotLevelScrollingSprite"
+        };
+
+        // Specific audio-clock coroutines on gameplay classes (wait on AudioManager.CheckIfPlaying, then call Random).
+        static readonly string[][] CosmeticCoroutines = {
+            new string[] { "AbstractPlatformingLevelEnemy", "idle_audio_delayer_cr" },
+            new string[] { "MausoleumLevelGhostBase", "idle_sound_cr" },
+            new string[] { "DicePalaceMainLevelKingDice", "kd_laugh_cr" }
+        };
+
         static UnityEngine.Random.State cosmetic;
         static bool initialized;
+        static int depth;
 
         public static void Install(Harmony h, List<string> missing)
         {
             HarmonyMethod pre = new HarmonyMethod(typeof(RngIsolation).GetMethod("Pre", BindingFlags.Static | BindingFlags.NonPublic));
-            HarmonyMethod post = new HarmonyMethod(typeof(RngIsolation).GetMethod("Post", BindingFlags.Static | BindingFlags.NonPublic));
+            HarmonyMethod fin = new HarmonyMethod(typeof(RngIsolation).GetMethod("Finalizer", BindingFlags.Static | BindingFlags.NonPublic));
+            Assembly asm = typeof(PlayerData).Assembly;
+            int patched = 0;
+
             foreach (string name in CosmeticTypes)
             {
-                Type t = typeof(PlayerData).Assembly.GetType(name, false);
+                Type t = asm.GetType(name, false);
                 if (t == null) { missing.Add("isolamento Random " + name); continue; }
                 List<Type> types = new List<Type>();
-                types.Add(t);
-                types.AddRange(t.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic));
+                CollectTypes(t, types);
                 foreach (Type type in types)
-                    foreach (MethodInfo m in type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                    {
-                        if (m.IsAbstract || m.ContainsGenericParameters || m.GetMethodBody() == null || !UsesRandom(m)) continue;
-                        try { h.Patch(m, pre, post, null, null, null); }
-                        catch (Exception ex) { missing.Add("isolamento " + type.Name + "." + m.Name + ": " + ex.Message); }
-                    }
+                    patched += PatchType(h, type, pre, fin, missing);
             }
+
+            foreach (string[] pair in CosmeticCoroutines)
+            {
+                Type t = asm.GetType(pair[0], false);
+                if (t == null) { missing.Add("isolamento Random " + pair[0] + "." + pair[1]); continue; }
+                List<Type> types = new List<Type>();
+                CollectTypes(t, types);
+                int found = 0;
+                foreach (Type type in types)
+                    if (type.Name.IndexOf(pair[1], StringComparison.Ordinal) >= 0)
+                        found += PatchType(h, type, pre, fin, missing);
+                if (found == 0) missing.Add("isolamento Random " + pair[0] + "." + pair[1]);
+                else patched += found;
+            }
+            CoopPlugin.Log("Isolamento Random: " + patched + " metodi cosmetici/audio isolati");
+        }
+
+        static void CollectTypes(Type t, List<Type> list)
+        {
+            list.Add(t);
+            foreach (Type nested in t.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+                CollectTypes(nested, list);
+        }
+
+        static int PatchType(Harmony h, Type type, HarmonyMethod pre, HarmonyMethod fin, List<string> missing)
+        {
+            int count = 0;
+            if (type.ContainsGenericParameters) return 0;
+            foreach (MethodInfo m in type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                if (m.IsAbstract || m.ContainsGenericParameters || m.GetMethodBody() == null || !UsesRandom(m)) continue;
+                try { h.Patch(m, pre, null, null, fin, null); count++; }
+                catch (Exception ex) { missing.Add("isolamento " + type.Name + "." + m.Name + ": " + ex.Message); }
+            }
+            return count;
         }
 
         static bool UsesRandom(MethodInfo m)
@@ -44,7 +94,10 @@ namespace CupheadLanCoop
                 try
                 {
                     MethodBase target = m.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1));
-                    if (target != null && (target.DeclaringType == typeof(UnityEngine.Random) || target.DeclaringType == typeof(MathUtils))) return true;
+                    if (target == null) continue;
+                    Type dt = target.DeclaringType;
+                    if (dt == typeof(UnityEngine.Random) || dt == typeof(MathUtils) || dt == typeof(Rand) ||
+                        dt == typeof(MinMax) || dt == typeof(ListExtensions)) return true;
                 }
                 catch { }
             }
@@ -54,14 +107,21 @@ namespace CupheadLanCoop
         static void Pre(out UnityEngine.Random.State __state)
         {
             __state = UnityEngine.Random.state;
-            if (!initialized) { initialized = true; UnityEngine.Random.InitState(0x5EED); cosmetic = UnityEngine.Random.state; }
-            UnityEngine.Random.state = cosmetic;
+            if (depth++ == 0)
+            {
+                if (!initialized) { initialized = true; UnityEngine.Random.InitState(0x5EED); cosmetic = UnityEngine.Random.state; }
+                UnityEngine.Random.state = cosmetic;
+            }
         }
 
-        static void Post(UnityEngine.Random.State __state)
+        static Exception Finalizer(Exception __exception, UnityEngine.Random.State __state)
         {
-            cosmetic = UnityEngine.Random.state;
-            UnityEngine.Random.state = __state;
+            if (depth > 0 && --depth == 0)
+            {
+                cosmetic = UnityEngine.Random.state;
+                UnityEngine.Random.state = __state;
+            }
+            return __exception;
         }
     }
 }

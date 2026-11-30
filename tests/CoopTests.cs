@@ -164,6 +164,24 @@ static class CoopTests
         Check(IpUtil.PickCopyIp(PortState.Failed, "", 0, 28147, lanOnly) == "192.168.1.20", "pick lan fallback");
         Check(Msg.Resync == 14 && Msg.Pending == 15, "new msg ids");
 
+        // DetWaitClock: identical frame count regardless of process uptime, zero/NaN, and pauses (dt=0).
+        float dt60 = 1f / 60f;
+        DetWaitClock w0 = new DetWaitClock(0f);
+        Check(!w0.Step(dt60), "detwait 0s finishes on first step");
+        DetWaitClock wNan = new DetWaitClock(float.NaN);
+        Check(!wNan.Step(dt60), "detwait nan finishes on first step");
+        DetWaitClock wQuarterA = new DetWaitClock(0.25f), wQuarterB = new DetWaitClock(0.25f);
+        int fA = 0, fB = 0;
+        while (wQuarterA.Step(dt60) && fA < 100) fA++;
+        // Paused frames (dt == 0) must not advance the clock.
+        Check(wQuarterB.Step(0f) && wQuarterB.Step(0f), "detwait paused");
+        while (wQuarterB.Step(dt60) && fB < 100) fB++;
+        Check(fA == fB && (fA == 14 || fA == 15), "detwait 0.25s deterministic " + fA + " vs " + fB);
+        DetWaitClock w1s = new DetWaitClock(1.0f);
+        int f1 = 0;
+        while (w1s.Step(dt60) && f1 < 200) f1++;
+        Check(f1 >= 59 && f1 <= 60, "detwait 1s frame count " + f1);
+
         Console.WriteLine((failures == 0 ? "PASS " : "FAIL ") + (checks - failures) + "/" + checks + " controlli coop");
         return failures == 0 ? 0 : 1;
     }

@@ -639,6 +639,7 @@ namespace CupheadLanCoop
             Send(Msg.Arrive, delegate(BinaryWriter w) { w.Write(seq); });
             if (!Wait(delegate { return peerArrived >= seq; }, 120000, "caricamento del compagno")) return;
             if (SceneSync.ReseededFor != seq) CoopPlugin.Log("Attenzione: nessun Awake intercettato prima della barriera (seq " + seq + ")");
+            SceneLoader.EndTransitionDelay = 0.6f;
             UnityEngine.Random.InitState(SeedFor(seq, 2));
             Lockstep.Restart(seq);
             DesyncCheck.Reset();

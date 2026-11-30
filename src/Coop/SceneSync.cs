@@ -39,6 +39,9 @@ namespace CupheadLanCoop
             MethodInfo awake = typeof(AbstractMonoBehaviour).GetMethod("Awake", inst);
             if (awake == null) missing.Add("AbstractMonoBehaviour.Awake (reseed pre-Awake)");
             else h.Patch(awake, new HarmonyMethod(typeof(SceneSync).GetMethod("AwakePrefix", BindingFlags.Static | BindingFlags.NonPublic)), null, null, null, null);
+            MethodInfo levelStart = typeof(Level).GetMethod("Start", inst);
+            if (levelStart == null) missing.Add("Level.Start (EndTransitionDelay)");
+            else h.Patch(levelStart, new HarmonyMethod(typeof(SceneSync).GetMethod("LevelStartPrefix", BindingFlags.Static | BindingFlags.NonPublic)), null, null, null, null);
             SceneManager.sceneLoaded += OnSceneLoaded;
         }
 
@@ -70,6 +73,8 @@ namespace CupheadLanCoop
                 yield return null; // timeScale is 1 again before the scene can activate
             }
             bool iconDone = false;
+            prevScene = SceneManager.GetActiveScene();
+            hasPrevScene = true;
             l.StartCoroutine(Call(l, loadCr));
             l.StartCoroutine(Then(Call(l, iconInCr), delegate { iconDone = true; }));
             yield return l.StartCoroutine(Gate(1, delegate { return iconDone && (bool)doneLoading.GetValue(l); }));
@@ -109,13 +114,26 @@ namespace CupheadLanCoop
         }
 
         public static int ReseededFor = -1;
+        static Scene prevScene;
+        static bool hasPrevScene;
+
+        // Keep Level.start*_cr intro delay independent of disk load speed (iconFadeIn_cr mutates EndTransitionDelay).
+        static void LevelStartPrefix()
+        {
+            if (Lockstep.Active) SceneLoader.EndTransitionDelay = 0.6f;
+        }
 
         // Scene activation runs Awake BEFORE our sceneLoaded barrier: the first Awake of an object of
         // the target scene reseeds Random, so every Awake of the activation sees the same sequence.
+        // On same-scene reloads (retry/resync), SceneLoader skips scene_load_helper while the old scene
+        // is still alive for a few frames: ignore objects belonging to prevScene so ReseededFor is never
+        // burned before the new scene activates.
         static void AwakePrefix(AbstractMonoBehaviour __instance)
         {
             if (!Lockstep.Active || Lockstep.Running || ReseededFor == Session.LoadSeq) return;
-            if (__instance.gameObject.scene.name != SceneLoader.SceneName) return;
+            Scene s = __instance.gameObject.scene;
+            if (hasPrevScene && s == prevScene) return;
+            if (s.name != SceneLoader.SceneName) return;
             ReseededFor = Session.LoadSeq;
             UnityEngine.Random.InitState(Session.SeedFor(Session.LoadSeq, 1));
             CoopPlugin.Log("Reseed pre-Awake da " + __instance.GetType().Name + " seq=" + Session.LoadSeq);
@@ -126,7 +144,9 @@ namespace CupheadLanCoop
             try
             {
                 CoopPlugin.Log("sceneLoaded " + scene.name + " active=" + Lockstep.Active + " running=" + Lockstep.Running);
+                if (scene.name == "scene_load_helper") hasPrevScene = false;
                 if (!Lockstep.Active || Lockstep.Running || scene.name != SceneLoader.SceneName) return;
+                hasPrevScene = false;
                 Session.ActivationBarrier(scene.name);
             }
             catch (Exception ex)

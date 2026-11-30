@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -7,18 +8,121 @@ using UnityEngine;
 
 namespace CupheadLanCoop
 {
-    // Fixed time, no vsync speed-up, no pause on focus loss, lockstep clock instead of real time.
+    // Fixed time, no vsync speed-up, no pause on focus loss, lockstep clock instead of real time,
+    // deterministic WaitForSeconds, and camera-bounds collider gating for path enemies.
     internal static class Determinism
     {
+        sealed class DetWaitForSeconds : CustomYieldInstruction
+        {
+            readonly DetWaitClock clock;
+            public DetWaitForSeconds(float seconds) { clock = new DetWaitClock(seconds); }
+            public override bool keepWaiting { get { return clock.Step(Time.deltaTime); } }
+        }
+
         static bool applied;
         static int savedCapture, savedVSync, savedTarget;
         static float savedFixed, savedTimeScale;
+        static ConstructorInfo wfsCtor;
+        static MethodInfo waitSecondsMethod;
+        static PropertyInfo pathEnemyCollider, pathEnemyRenderer;
+
+        public static object WaitSeconds(float seconds)
+        {
+            if (!Lockstep.Active) return new WaitForSeconds(seconds);
+            return new DetWaitForSeconds(seconds);
+        }
 
         public static void InstallTranspilers(Harmony h, List<string> missing)
         {
             Transpile(h, missing, AccessTools.Method(typeof(SnowCultLevelSnowball), "newProjectiles"), "SnowCultLevelSnowball.newProjectiles");
             Transpile(h, missing, AccessTools.Method(typeof(DialogueriTween), "Awake"), "DialogueriTween.Awake");
             Transpile(h, missing, AccessTools.Method(typeof(DialogueriTween), "UpdatePercentage"), "DialogueriTween.UpdatePercentage");
+            InstallWaitForSeconds(h, missing);
+            InstallPathEnemyCollider(h, missing);
+        }
+
+        static void InstallWaitForSeconds(Harmony h, List<string> missing)
+        {
+            wfsCtor = typeof(WaitForSeconds).GetConstructor(new Type[] { typeof(float) });
+            waitSecondsMethod = typeof(Determinism).GetMethod("WaitSeconds", BindingFlags.Static | BindingFlags.Public);
+            if (wfsCtor == null || waitSecondsMethod == null) { missing.Add("WaitForSeconds transpiler"); return; }
+            HarmonyMethod transpiler = new HarmonyMethod(typeof(Determinism).GetMethod("WaitSecondsTranspiler", BindingFlags.Static | BindingFlags.NonPublic));
+            int patched = 0;
+            foreach (Type t in typeof(PlayerData).Assembly.GetTypes())
+            {
+                if (t.IsAbstract || t.ContainsGenericParameters || !typeof(IEnumerator).IsAssignableFrom(t)) continue;
+                MethodInfo m = t.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                if (m == null || m.IsAbstract || !UsesWaitForSeconds(m)) continue;
+                try { h.Patch(m, null, null, transpiler, null, null); patched++; }
+                catch (Exception ex) { missing.Add("WaitForSeconds " + t.Name + ": " + ex.Message); }
+            }
+            CoopPlugin.Log("Determinismo: WaitForSeconds deterministico su " + patched + " coroutine");
+        }
+
+        static bool UsesWaitForSeconds(MethodInfo m)
+        {
+            MethodBody body;
+            try { body = m.GetMethodBody(); } catch { return false; }
+            if (body == null) return false;
+            byte[] il = body.GetILAsByteArray();
+            for (int i = 0; i + 4 < il.Length; i++)
+            {
+                if (il[i] != 0x73) continue; // OpCodes.Newobj
+                try
+                {
+                    MethodBase target = m.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1));
+                    if (target == wfsCtor) return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        static IEnumerable<CodeInstruction> WaitSecondsTranspiler(IEnumerable<CodeInstruction> instructions)
+        {
+            List<CodeInstruction> list = new List<CodeInstruction>(instructions);
+            for (int idx = 0; idx < list.Count; idx++)
+            {
+                if (list[idx].opcode == OpCodes.Newobj && (list[idx].operand as ConstructorInfo) == wfsCtor && idx + 1 < list.Count && list[idx + 1].opcode == OpCodes.Stfld)
+                {
+                    FieldInfo fi = list[idx + 1].operand as FieldInfo;
+                    if (fi != null && fi.FieldType == typeof(object))
+                    {
+                        list[idx].opcode = OpCodes.Call;
+                        list[idx].operand = waitSecondsMethod;
+                    }
+                }
+            }
+            return list;
+        }
+
+        static void InstallPathEnemyCollider(Harmony h, List<string> missing)
+        {
+            Type t = typeof(PlatformingLevelPathMovementEnemy);
+            BindingFlags inst = BindingFlags.Instance | BindingFlags.NonPublic;
+            MethodInfo m = t.GetMethod("CalculateCollider", inst);
+            pathEnemyCollider = t.GetProperty("collider", inst);
+            pathEnemyRenderer = t.GetProperty("spriteRenderer", inst);
+            if (m == null) { missing.Add("PlatformingLevelPathMovementEnemy.CalculateCollider"); return; }
+            try
+            {
+                h.Patch(m, new HarmonyMethod(typeof(Determinism).GetMethod("PathEnemyColliderPrefix", BindingFlags.Static | BindingFlags.NonPublic)), null, null, null, null);
+            }
+            catch (Exception ex) { missing.Add("CalculateCollider (" + ex.Message + ")"); }
+        }
+
+        // Replaces SpriteRenderer.isVisible (which depends on monitor aspect ratio, overscan and window
+        // visibility) with CupheadLevelCamera's logical 16:9 bounds so Run 'n Gun colliders match on both PCs.
+        static bool PathEnemyColliderPrefix(PlatformingLevelPathMovementEnemy __instance)
+        {
+            if (!Lockstep.Active) return true;
+            if (__instance == null || __instance.Dead) return false;
+            Collider2D col = pathEnemyCollider != null ? (Collider2D)pathEnemyCollider.GetValue(__instance, null) : __instance.GetComponent<Collider2D>();
+            SpriteRenderer sr = pathEnemyRenderer != null ? (SpriteRenderer)pathEnemyRenderer.GetValue(__instance, null) : __instance.GetComponent<SpriteRenderer>();
+            if (col == null || sr == null || CupheadLevelCamera.Current == null) return false;
+            Bounds b = sr.bounds;
+            col.enabled = CupheadLevelCamera.Current.ContainsPoint((Vector2)b.center, (Vector2)b.extents);
+            return false;
         }
 
         static void Transpile(Harmony h, List<string> missing, MethodInfo m, string label)

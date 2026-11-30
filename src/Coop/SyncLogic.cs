@@ -113,6 +113,26 @@ namespace CupheadLanCoop
         }
     }
 
+    // Deterministic replacement for Unity WaitForSeconds: accumulates frame delta from 0 instead of
+    // comparing against absolute Time.time (whose float32 ULP drift shifts WaitForSeconds by +/-1 frame
+    // between PCs started at different times).
+    public sealed class DetWaitClock
+    {
+        readonly float duration;
+        float elapsed;
+
+        public DetWaitClock(float seconds)
+        {
+            duration = float.IsNaN(seconds) ? 0f : seconds;
+        }
+
+        public bool Step(float dt)
+        {
+            if (dt > 0f) elapsed += dt;
+            return elapsed < duration;
+        }
+    }
+
     public static class IpUtil
     {
         const string Allowed = "0123456789.:";
