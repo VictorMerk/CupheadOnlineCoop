@@ -120,6 +120,7 @@ namespace CupheadLanCoop
             Collider2D col = pathEnemyCollider != null ? (Collider2D)pathEnemyCollider.GetValue(__instance, null) : __instance.GetComponent<Collider2D>();
             SpriteRenderer sr = pathEnemyRenderer != null ? (SpriteRenderer)pathEnemyRenderer.GetValue(__instance, null) : __instance.GetComponent<SpriteRenderer>();
             if (col == null || sr == null || CupheadLevelCamera.Current == null) return false;
+            if (!sr.enabled || !sr.gameObject.activeInHierarchy) { col.enabled = false; return false; }
             Bounds b = sr.bounds;
             col.enabled = CupheadLevelCamera.Current.ContainsPoint((Vector2)b.center, (Vector2)b.extents);
             return false;

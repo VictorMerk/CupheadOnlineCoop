@@ -754,6 +754,7 @@ namespace CupheadLanCoop
             State = CoopState.Idle;
             pendingStart = null;
             Lockstep.Stop();
+            SceneSync.Reset();
             Determinism.Restore();
             Determinism.Background(false);
             UnjoinP2();

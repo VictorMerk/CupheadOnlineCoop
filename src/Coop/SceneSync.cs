@@ -42,6 +42,15 @@ namespace CupheadLanCoop
             MethodInfo levelStart = typeof(Level).GetMethod("Start", inst);
             if (levelStart == null) missing.Add("Level.Start (EndTransitionDelay)");
             else h.Patch(levelStart, new HarmonyMethod(typeof(SceneSync).GetMethod("LevelStartPrefix", BindingFlags.Static | BindingFlags.NonPublic)), null, null, null, null);
+            MethodInfo imageFadeMove = null;
+            foreach (Type nt in t.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+                if (nt.Name.IndexOf("imageFade_cr", StringComparison.Ordinal) >= 0)
+                {
+                    imageFadeMove = nt.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                    if (imageFadeMove != null) break;
+                }
+            if (imageFadeMove == null) missing.Add("SceneLoader.imageFade_cr (EndTransitionDelay)");
+            else h.Patch(imageFadeMove, null, new HarmonyMethod(typeof(SceneSync).GetMethod("ImageFadePostfix", BindingFlags.Static | BindingFlags.NonPublic)), null, null, null);
             SceneManager.sceneLoaded += OnSceneLoaded;
         }
 
@@ -117,8 +126,16 @@ namespace CupheadLanCoop
         static Scene prevScene;
         static bool hasPrevScene;
 
-        // Keep Level.start*_cr intro delay independent of disk load speed (iconFadeIn_cr mutates EndTransitionDelay).
+        public static void Reset() { hasPrevScene = false; }
+
+        // Keep Level.start*_cr intro delay independent of disk load speed (iconFadeIn_cr mutates EndTransitionDelay,
+        // and startPlatforming_cr reads it after WaitForEndOfFrame).
         static void LevelStartPrefix()
+        {
+            if (Lockstep.Active) SceneLoader.EndTransitionDelay = 0.6f;
+        }
+
+        static void ImageFadePostfix()
         {
             if (Lockstep.Active) SceneLoader.EndTransitionDelay = 0.6f;
         }
