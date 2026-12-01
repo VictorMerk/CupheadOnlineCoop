@@ -11,7 +11,8 @@ namespace CupheadLanCoop
     // Detail format: "f=1560 fx=1560 sc=scene_level_mouse rng=386b8384 p1=439f1556,c37f7899,hp3,sm41f9666c p2=..."
     public static class DesyncClassifier
     {
-        const float HardPosThresholdSq = 25f * 25f;
+        // The same position can differ by a few float steps across Unity runs.
+        const float PositionRoundingToleranceSq = 0.01f * 0.01f;
 
         sealed class PlayerSnap
         {
@@ -39,7 +40,8 @@ namespace CupheadLanCoop
             bool p2Hard = PlayerHardDiff(a.P2, b.P2, out p2Fatal);
             fatalHpMismatch = p1Fatal || p2Fatal;
             if (p1Hard || p2Hard) return DesyncKind.Hard;
-            return DesyncKind.Soft;
+            if (a.Rng != b.Rng || a.P1.Sm != b.P1.Sm || a.P2.Sm != b.P2.Sm) return DesyncKind.Soft;
+            return DesyncKind.None;
         }
 
         static bool PlayerHardDiff(PlayerSnap a, PlayerSnap b, out bool fatalHp)
@@ -53,7 +55,7 @@ namespace CupheadLanCoop
                 return true;
             }
             float dx = a.X - b.X, dy = a.Y - b.Y;
-            if (float.IsNaN(dx) || float.IsNaN(dy) || dx * dx + dy * dy > HardPosThresholdSq) return true;
+            if (float.IsNaN(dx) || float.IsNaN(dy) || dx * dx + dy * dy > PositionRoundingToleranceSq) return true;
             return false;
         }
 
