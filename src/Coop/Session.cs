@@ -52,6 +52,7 @@ namespace CupheadLanCoop
         static bool pingOutstanding;
         static double rttAverage = -1;
         static readonly double[] initialRtts = new double[3];
+        static readonly RecentRtt recentRtt = new RecentRtt();
         static int initialRttCount;
         static int seed, loadSeq, resyncs, hardResyncEpoch = -1;
         static readonly Dictionary<int, PeerLoadInfo> peerDataHash = new Dictionary<int, PeerLoadInfo>();
@@ -141,6 +142,7 @@ namespace CupheadLanCoop
             rttAverage = -1;
             lastPing = -1;
             lastRttAt = -1;
+            recentRtt.Clear();
             pingOutstanding = false;
             initialRttCount = 0;
             hostWaitSlot = -1;
@@ -260,8 +262,11 @@ namespace CupheadLanCoop
                         long sentAt = r.ReadInt64();
                         if (!pingOutstanding || sentAt != lastPing) break;
                         pingOutstanding = false;
-                        lastRttAt = clock.ElapsedMilliseconds;
-                        double rtt = lastRttAt - sentAt;
+                        long receivedAt = clock.ElapsedMilliseconds;
+                        if (lastRttAt >= 0 && receivedAt - lastRttAt > MaxScenePingAgeMs) recentRtt.Clear();
+                        lastRttAt = receivedAt;
+                        double rtt = receivedAt - sentAt;
+                        recentRtt.Add(rtt);
                         if (IsHost && State == CoopState.Connected && AwaitingInitialPing)
                         {
                             initialRtts[initialRttCount++] = rtt;
@@ -323,6 +328,7 @@ namespace CupheadLanCoop
             PingMs = -1;
             rttAverage = -1;
             lastRttAt = -1;
+            recentRtt.Clear();
             initialRttCount = 0;
             peerAcceptedAt = clock.ElapsedMilliseconds;
             if (link != null)
@@ -667,7 +673,7 @@ namespace CupheadLanCoop
                 // Use samples from before the load and preserve the negotiated startup delay.
                 if (CoopPlugin.InputDelay <= 0 && Lockstep.Epoch > 0 && lastRttAt >= 0 &&
                     clock.ElapsedMilliseconds - lastRttAt <= MaxScenePingAgeMs)
-                    nextSceneDelay = PadCodec.DelayForNextScene(Lockstep.Delay, rttAverage);
+                    nextSceneDelay = PadCodec.DelayForNextScene(Lockstep.Delay, recentRtt.Median());
             }
             string json = JsonUtility.ToJson(PlayerData.Data);
             uint h = Fnv.Add(Fnv.Seed, json);

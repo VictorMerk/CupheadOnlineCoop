@@ -64,10 +64,16 @@ namespace CupheadLanCoop
                 else patched += found;
             }
 
-            MethodInfo effect = AccessTools.DeclaredMethod(typeof(Effect), "Initialize",
-                new Type[] { typeof(UnityEngine.Vector3), typeof(UnityEngine.Vector3), typeof(bool) });
-            if (effect == null) missing.Add("isolamento Random Effect.Initialize");
-            else if (PatchMethod(h, effect, pre, fin, missing)) patched++;
+            Type[][] effectOverloads = {
+                new Type[] { typeof(UnityEngine.Vector3) },
+                new Type[] { typeof(UnityEngine.Vector3), typeof(UnityEngine.Vector3), typeof(bool) }
+            };
+            foreach (Type[] parameters in effectOverloads)
+            {
+                MethodInfo effect = AccessTools.DeclaredMethod(typeof(Effect), "Initialize", parameters);
+                if (effect == null) missing.Add("isolamento Random Effect.Initialize (" + parameters.Length + " args)");
+                else if (PatchMethod(h, effect, pre, fin, missing)) patched++;
+            }
             CoopPlugin.Log("Isolamento Random: " + patched + " metodi cosmetici/audio isolati");
         }
 

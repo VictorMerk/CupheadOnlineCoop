@@ -115,6 +115,33 @@ namespace CupheadLanCoop
         }
     }
 
+    internal sealed class RecentRtt
+    {
+        readonly double[] samples = new double[5];
+        int next, count;
+
+        public void Add(double rtt)
+        {
+            samples[next] = rtt;
+            next = (next + 1) % samples.Length;
+            if (count < samples.Length) count++;
+        }
+
+        public void Clear()
+        {
+            next = 0;
+            count = 0;
+        }
+
+        public double Median()
+        {
+            // Sorting the ring itself would lose the order needed to evict the oldest RTT.
+            double[] sorted = new double[count];
+            Array.Copy(samples, sorted, count);
+            return PadCodec.MedianRtt(sorted, count);
+        }
+    }
+
     public static class Fnv
     {
         public const uint Seed = 2166136261;
